@@ -255,3 +255,41 @@ describe('clearPersonCardInteraction', () => {
     expect(selected).toEqual([])
   })
 })
+
+describe('image that fails to load', () => {
+  const fail = image => image.dispatchEvent(new Event('error'))
+
+  it('is removed, and the text is as on a card without an image', () => {
+    const profile = {...people.longName.profile, birth: {date: '1900'}}
+    const svg = create('svg')
+    const nodes = svg
+      .selectAll('g')
+      .data([{profile}, {profile, image: 'https://example.org/missing.jpg'}])
+      .join('g')
+    appendPersonCard(nodes, {
+      profile: d => d.profile,
+      imageUrl: d => d.image || '',
+    })
+    const [withoutImage, withImage] = nodes.nodes()
+    expect(withImage.querySelector('.person-card-image')).not.toBeNull()
+    expect(withImage.innerHTML).not.toBe(withoutImage.innerHTML)
+    fail(withImage.querySelector('image'))
+    expect(withImage.innerHTML).toBe(withoutImage.innerHTML)
+  })
+
+  it('does not affect a card redrawn with another image', () => {
+    const svg = create('svg')
+    const nodes = svg
+      .selectAll('g')
+      .data([{person: people.full}])
+      .join('g')
+    nodes.append('g').attr('class', 'person-card')
+    const draw = url => drawChangedCards(nodes, {getImageUrl: () => url})
+    draw('https://example.org/old.jpg')
+    const oldImage = nodes.node().querySelector('image')
+    draw('https://example.org/new.jpg')
+    const redrawn = nodes.node().innerHTML
+    fail(oldImage)
+    expect(nodes.node().innerHTML).toBe(redrawn)
+  })
+})

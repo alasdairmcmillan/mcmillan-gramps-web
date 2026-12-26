@@ -127,8 +127,27 @@ export function appendPersonCard(
         .attr('width', 2 * imgRadius)
         .attr('height', 2 * imgRadius)
         .attr('xlink:href', imageUrl(d))
+        // A missing or unreadable file leaves the card as if it had no image
+        .on('error', function () {
+          // The card may have been redrawn while the image was loading
+          if (!node.node().contains(this)) {
+            return
+          }
+          node.selectAll('defs, .person-card-image').remove()
+          const shownLines = lines.filter(line => line.show(profile(d)))
+          node
+            .selectAll('text')
+            .attr('x', left + 2 * imgPadding)
+            .text((_, i) =>
+              clipString(
+                shownLines[i].text(profile(d)),
+                boxWidth - 2 * imgPadding
+              )
+            )
+        })
       node
         .append('circle')
+        .attr('class', 'person-card-image')
         .attr('r', imgRadius)
         .attr('cx', left + imgPadding + imgRadius)
         .attr('cy', top + imgPadding + imgRadius)
