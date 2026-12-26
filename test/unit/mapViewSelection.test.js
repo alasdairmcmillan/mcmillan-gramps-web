@@ -2,6 +2,7 @@ import {describe, it, expect, vi, beforeEach, afterEach} from 'vitest'
 import {render} from 'lit'
 
 import {GrampsjsViewMap} from '../../src/views/GrampsjsViewMap.js'
+import {saveMapViewport} from '../../src/api.js'
 import {WIKIDATA_LAYER_HANDLE} from '../../src/components/GrampsjsMapWikidataLayer.js'
 
 const PLACES = [
@@ -68,7 +69,6 @@ function makeView() {
   const map = {
     flyTo: vi.fn(),
     fitBounds: vi.fn(),
-    jumpTo: vi.fn(),
     _map: {resize: vi.fn()},
   }
   const searchbox = {
@@ -151,6 +151,108 @@ describe('map view: places', () => {
         name: 'Berlin',
       })
     )
+  })
+})
+
+describe('map view: first view', () => {
+  const BRITAIN = {handle: 'B', name: 'Exampleton', lat: 55.9, long: -4.2}
+  const CANADA = {handle: 'C', name: 'Sampleville', lat: 44.3, long: -76.5}
+  const NO_COORDINATES = {handle: 'N', name: 'Unknown', lat: null, long: null}
+  const NULL_ISLAND = {handle: 'Z', name: 'Zero', lat: 0, long: 0}
+  const OUT_OF_RANGE = {handle: 'X', name: 'Mistyped', lat: 559, long: -4.2}
+
+  function stubPlaces(view, places) {
+    view.appState.apiGet.mockImplementation(async url =>
+      url === '/api/places/coordinates/' ? {data: places} : {data: []}
+    )
+  }
+
+  async function openMap(places) {
+    const result = makeView()
+    stubPlaces(result.view, places)
+    await result.view._fetchPlaces()
+    return result
+  }
+
+  const fittedBounds = map => map.fitBounds.mock.calls.map(([bounds]) => bounds)
+
+  it('fits places on both sides of an ocean', async () => {
+    const {map} = await openMap([BRITAIN, CANADA])
+    expect(fittedBounds(map)).to.deep.equal([
+      [
+        [-76.5, 44.3],
+        [-4.2, 55.9],
+      ],
+    ])
+  })
+
+  it('ignores places without valid coordinates', async () => {
+    const {map} = await openMap([
+      NO_COORDINATES,
+      BRITAIN,
+      NULL_ISLAND,
+      CANADA,
+      OUT_OF_RANGE,
+    ])
+    expect(fittedBounds(map)).to.deep.equal([
+      [
+        [-76.5, 44.3],
+        [-4.2, 55.9],
+      ],
+    ])
+  })
+
+  it('opens on a single place without zooming in all the way', async () => {
+    const {map} = await openMap([BRITAIN, NO_COORDINATES])
+    expect(fittedBounds(map)).to.deep.equal([
+      [
+        [-4.2, 55.9],
+        [-4.2, 55.9],
+      ],
+    ])
+    expect(map.fitBounds.mock.calls[0][1].maxZoom).to.equal(10)
+  })
+
+  it.each([
+    ['no places', []],
+    ['no pins', [NO_COORDINATES, NULL_ISLAND]],
+  ])('stays on the world with %s', async (_, places) => {
+    const {map} = await openMap(places)
+    expect(map.fitBounds).not.toHaveBeenCalled()
+  })
+
+  it('keeps a saved viewport', async () => {
+    saveMapViewport(10, 20, 5)
+    const {map} = await openMap([BRITAIN, CANADA])
+    expect(map.fitBounds).not.toHaveBeenCalled()
+  })
+
+  it.each(['before', 'after'])(
+    'ends at a place selected %s the places have loaded',
+    async order => {
+      const {view, map} = makeView()
+      stubPlaces(view, [BRITAIN, CANADA])
+      const {handle, ...profile} = CANADA
+      const select = () =>
+        view._handleExternalPlaceSelected({detail: {handle, profile}})
+      if (order === 'before') select()
+      await view._fetchPlaces()
+      if (order === 'after') select()
+      await vi.waitFor(() =>
+        expect(map.flyTo).toHaveBeenCalledWith(44.3, -76.5)
+      )
+      map.fitBounds.mockClear()
+      await view._fetchPlaces()
+      expect(map.fitBounds).not.toHaveBeenCalled()
+    }
+  )
+
+  it('leaves the map to a selected person', async () => {
+    const {view, map} = makeView()
+    stubPlaces(view, [BRITAIN, CANADA])
+    view._handlePersonSelected(PERSON)
+    await view._fetchPlaces()
+    expect(map.fitBounds).not.toHaveBeenCalled()
   })
 })
 
@@ -755,23 +857,12 @@ describe('map view: other selections', () => {
 })
 
 describe('map view: loading places', () => {
-  it('centres a first visit on the places', async () => {
-    const {view, map} = makeView()
-    view._getPlaces = vi.fn().mockResolvedValue({data: PLACES})
-    await view._fetchPlaces()
-    expect(map.jumpTo).toHaveBeenCalledWith(
-      expect.any(Number),
-      expect.any(Number),
-      6
-    )
-  })
-
   it('does not move the map when a place is selected', async () => {
     const {view, map} = makeView()
     view._handlePlaceSelected(PLACES[0])
     view._getPlaces = vi.fn().mockResolvedValue({data: PLACES})
     await view._fetchPlaces()
-    expect(map.jumpTo).not.toHaveBeenCalled()
+    expect(map.fitBounds).not.toHaveBeenCalled()
   })
 
   it('fits a selected person only once as the initial event and place data arrive', async () => {
@@ -796,7 +887,7 @@ describe('map view: loading places', () => {
     events.resolve({data: EVENTS})
     await loadEvents
     expect(map.flyTo).toHaveBeenCalledWith(49.4, 8.7)
-    expect(map.jumpTo).not.toHaveBeenCalled()
+    expect(map.fitBounds).not.toHaveBeenCalled()
 
     await view._fetchPlaces()
     expect(map.flyTo).toHaveBeenCalledTimes(1)

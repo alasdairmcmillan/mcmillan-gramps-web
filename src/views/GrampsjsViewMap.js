@@ -60,6 +60,9 @@ const PERSON_FILTER_LABELS = {ancestors: 'Ancestors'}
 
 const DEFAULT_CENTER = [20, 0]
 const DEFAULT_ZOOM = 2
+// The closest zoom of the first view, so that a tree with a single place, or
+// places close together, opens with some of the surroundings.
+const FIRST_VIEW_MAX_ZOOM = 10
 
 export class GrampsjsViewMap extends GrampsjsStaleDataMixin(GrampsjsView) {
   static get styles() {
@@ -257,11 +260,7 @@ export class GrampsjsViewMap extends GrampsjsStaleDataMixin(GrampsjsView) {
     const lat = parseFloat(obj?.profile?.lat)
     const long = parseFloat(obj?.profile?.long)
     return (
-      obj?.profile?.lat != null &&
-      !Number.isNaN(lat) &&
-      obj?.profile?.long != null &&
-      !Number.isNaN(long) &&
-      !(lat === 0 && long === 0)
+      Math.abs(lat) <= 90 && Math.abs(long) <= 180 && !(lat === 0 && long === 0)
     )
   }
 
@@ -324,8 +323,8 @@ export class GrampsjsViewMap extends GrampsjsStaleDataMixin(GrampsjsView) {
   }
 
   renderContent() {
-    const center = this._getMapCenter()
     const saved = getMapViewport()
+    const center = saved ? [saved.lat, saved.lng] : DEFAULT_CENTER
     const zoom = saved ? saved.zoom : DEFAULT_ZOOM
     return html`
       <grampsjs-map
@@ -741,12 +740,31 @@ export class GrampsjsViewMap extends GrampsjsStaleDataMixin(GrampsjsView) {
       )
       return
     }
+    this._mapEl?.fitBounds(this._placesBounds(places))
+  }
+
+  // The bounds of places, which must all have coordinates.
+  // eslint-disable-next-line class-methods-use-this
+  _placesBounds(places) {
     const lats = places.map(p => parseFloat(p.profile.lat))
     const lngs = places.map(p => parseFloat(p.profile.long))
-    this._mapEl?.fitBounds([
+    return [
       [Math.min(...lngs), Math.min(...lats)],
       [Math.max(...lngs), Math.max(...lats)],
-    ])
+    ]
+  }
+
+  // Without a saved viewport, opens the map on the places with a pin. The map
+  // stays on the world if there are none, or where a selection takes it.
+  _fitFirstView() {
+    if (this._personFilter || this._selection || getMapViewport()) return
+    const places = this._dataPlaces.filter(place => this._hasCoords(place))
+    if (places.length === 0) return
+    this._mapEl?.fitBounds(this._placesBounds(places), {
+      maxZoom: FIRST_VIEW_MAX_ZOOM,
+      linear: true,
+      animate: false,
+    })
   }
 
   _handleSearchFilterChange(event) {
@@ -1016,7 +1034,7 @@ export class GrampsjsViewMap extends GrampsjsStaleDataMixin(GrampsjsView) {
   }
 
   // The initial viewport is not saved: saving it would stop _fetchPlaces
-  // from centring a first visit on the tree's places.
+  // from fitting a first visit to the tree's places.
   _handleMapLoad(e) {
     this._bounds = e.detail.bounds
     this._zoom = e.detail.zoom
@@ -1172,10 +1190,7 @@ export class GrampsjsViewMap extends GrampsjsStaleDataMixin(GrampsjsView) {
       this.error = false
       this._dataPlaces = data.data
       this._applyPlaceFilter()
-      if (!this._personFilter && !this._selection && !getMapViewport()) {
-        const center = this._getMapCenter()
-        this._mapEl?.jumpTo(center[0], center[1], 6)
-      }
+      this._fitFirstView()
     } else if ('error' in data) {
       this.error = true
       this._errorMessage = data.error
@@ -1242,35 +1257,6 @@ export class GrampsjsViewMap extends GrampsjsStaleDataMixin(GrampsjsView) {
       this.error = true
       this._errorMessage = data.error
     }
-  }
-
-  _getMapCenter() {
-    if (this._dataPlaces.length === 0) {
-      const saved = getMapViewport()
-      return saved ? [saved.lat, saved.lng] : DEFAULT_CENTER
-    }
-    let x = 0
-    let y = 0
-    let n = 0
-    for (let i = 0; i < this._dataPlaces.length; i += 1) {
-      const p = this._dataPlaces[i]
-      if (
-        p?.profile?.lat !== undefined &&
-        p?.profile?.lat !== null &&
-        (p?.profile?.lat !== 0 || p?.profile?.long !== 0)
-      ) {
-        x += p.profile.lat
-        y += p.profile.long
-        n += 1
-      }
-    }
-    if (n === 0) {
-      const saved = getMapViewport()
-      return saved ? [saved.lat, saved.lng] : DEFAULT_CENTER
-    }
-    x /= n
-    y /= n
-    return [x, y]
   }
 
   handleUpdateStaleData() {
